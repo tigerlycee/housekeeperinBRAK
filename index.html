@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>メイド・イン・ブルアカ</title>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; touch-action:none; -webkit-tap-highlight-color:transparent; }
+    body {
+      background: #0a0a0a;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      min-height: 100dvh;
+      overflow: hidden;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width:  min(100vw, calc(100dvh * 9 / 16));
+      height: min(100dvh, calc(100vw * 16 / 9));
+      image-rendering: crisp-edges;
+      cursor: pointer;
+    }
+    #label {
+      color: rgba(255,255,255,0.25);
+      font: 10px monospace;
+      margin-top: 6px;
+      letter-spacing: 1px;
+    }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="label">unofficial fan game / 非公式ファンゲーム</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

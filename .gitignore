@@ -1,0 +1,10 @@
+# OS
+.DS_Store
+Thumbs.db
+
+# エディタ
+.vscode/
+*.code-workspace
+
+# ローカル用バッチ（公開不要）
+start.bat

@@ -1,0 +1,802 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+  <title>メイド・イン・ブルアカ - PROTOTYPE v0.1</title>
+  <style>
+    * { margin:0; padding:0; box-sizing:border-box; touch-action:none; -webkit-tap-highlight-color:transparent; }
+    body {
+      background: #0a0a0a;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      min-height: 100dvh;
+      overflow: hidden;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      /* 9:16 に収まる最大サイズ */
+      width:  min(100vw, calc(100dvh * 9 / 16));
+      height: min(100dvh, calc(100vw * 16 / 9));
+      image-rendering: crisp-edges;
+      cursor: pointer;
+    }
+    #label {
+      color: rgba(255,255,255,0.25);
+      font: 10px monospace;
+      margin-top: 6px;
+      letter-spacing: 1px;
+    }
+  </style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="label">PROTOTYPE v0.1 — unofficial fan game</div>
+<script>
+'use strict';
+// ═══════════════════════════════════════
+//  CANVAS SETUP
+// ═══════════════════════════════════════
+const C  = document.getElementById('c');
+const cx = C.getContext('2d');
+const W  = 360, H = 640;
+C.width = W; C.height = H;
+
+// ═══════════════════════════════════════
+//  HELPERS
+// ═══════════════════════════════════════
+const randi  = (a,b)   => Math.floor(Math.random()*(b-a+1))+a;
+const randf  = (a,b)   => Math.random()*(b-a)+a;
+const clamp  = (v,lo,hi)=> Math.max(lo,Math.min(hi,v));
+
+/** 角丸矩形 */
+function rr(x,y,w,h,r, fill, stroke, lw=2){
+  cx.beginPath();
+  cx.moveTo(x+r,y); cx.lineTo(x+w-r,y);
+  cx.quadraticCurveTo(x+w,y,  x+w,y+r);
+  cx.lineTo(x+w,y+h-r);
+  cx.quadraticCurveTo(x+w,y+h,x+w-r,y+h);
+  cx.lineTo(x+r,y+h);
+  cx.quadraticCurveTo(x,y+h,  x,y+h-r);
+  cx.lineTo(x,y+r);
+  cx.quadraticCurveTo(x,y,    x+r,y);
+  cx.closePath();
+  if(fill)  { cx.fillStyle=fill;   cx.fill(); }
+  if(stroke){ cx.strokeStyle=stroke; cx.lineWidth=lw; cx.stroke(); }
+}
+
+/** 縁取りテキスト */
+function st(text,x,y,size,fill='#fff',stroke='#000',align='center',base='middle'){
+  cx.font=`bold ${size}px Arial`;
+  cx.textAlign=align; cx.textBaseline=base;
+  cx.lineWidth=Math.max(2,size/7);
+  cx.strokeStyle=stroke; cx.strokeText(text,x,y);
+  cx.fillStyle=fill;     cx.fillText(text,x,y);
+}
+
+// ═══════════════════════════════════════
+//  STATE MACHINE
+// ═══════════════════════════════════════
+let S       = 'title';   // title|adflash|playing|miniresult|gameover|finalscore
+let gIdx    = 0;         // 現在のミニゲームIndex
+let score   = 0;
+let lives   = 3;
+let stateT  = 0;         // 現在のStateに入ってからの経過秒
+let gameT   = 0;         // ミニゲーム残り秒
+let gameTMax= 0;
+let lastResult = null;   // 'win'|'lose'
+let gd      = {};        // ミニゲーム内部データ
+let parts   = [];        // パーティクル配列
+
+// ═══════════════════════════════════════
+//  ミニゲーム定義
+// ═══════════════════════════════════════
+const GAMES = [
+  {
+    adTitle:   '【緊急警告】\nシャーレ端末に\nウイルス侵入！',
+    adGame:    'VirusGuard EX ～護衛の意志～',
+    char:      'アロナ',  charColor: '#5599ff',
+    timeLimit: 8,
+    init: initXBtn,   update: updateXBtn,
+    draw: drawXBtn,   input:  inputXBtn,
+  },
+  {
+    adTitle:   '館の廊下に穴が！\n正しい修繕アイテムを\n選べ！',
+    adGame:    '放置修繕伝説 ～復興の書～',
+    char:      'ユウカ',  charColor: '#ff8844',
+    timeLimit: 6,
+    init: initRepair,  update: updateRepair,
+    draw: drawRepair,  input:  inputRepair,
+  },
+  {
+    adTitle:   'SSR確率UP中！\n今すぐ引いて！\nあなただけに特別公開！',
+    adGame:    '英雄の末裔 ～始原の覚醒～',
+    char:      'コユキ',  charColor: '#cc44ff',
+    timeLimit: 7,
+    init: initGacha,   update: updateGacha,
+    draw: drawGacha,   input:  inputGacha,
+  },
+];
+
+// ─────────────────────────────────────
+//  [タイトル画面]
+// ─────────────────────────────────────
+function drawTitle(){
+  // 背景
+  let bg=cx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,'#06061e'); bg.addColorStop(1,'#12062e');
+  cx.fillStyle=bg; cx.fillRect(0,0,W,H);
+
+  // 星（点滅）
+  for(let i=0;i<60;i++){
+    const sx=(i*61+7)%W, sy=(i*89+13)%H;
+    cx.globalAlpha=0.25+0.45*Math.abs(Math.sin(stateT*1.4+i*0.7));
+    cx.fillStyle='#fff';
+    cx.fillRect(sx,sy,i%5===0?2:1,i%5===0?2:1);
+  }
+  cx.globalAlpha=1;
+
+  // タイトルフレーム
+  rr(16,115,W-32,220,16,'#0a0020','#FFD700',3);
+  let band=cx.createLinearGradient(0,115,0,148);
+  band.addColorStop(0,'#FFD700'); band.addColorStop(1,'#FF8C00');
+  rr(17,116,W-34,32,16,band,null);
+  cx.font='bold 11px Arial'; cx.fillStyle='#fff'; cx.textAlign='center'; cx.textBaseline='middle';
+  cx.fillText('★  非公式ファンゲーム  ★',W/2,132);
+
+  st('メイド・イン・',W/2,195,22,'#FFD700','#000');
+  st('ブルアカ',       W/2,233,38,'#FF8800','#000');
+  st('～嘘広告ゲームをクリアせよ！～',W/2,278,12,'#aaaaff','#000033');
+
+  // キャラアイコン列（ボブ）
+  const chs=[
+    {n:'アロナ', c:'#5599ff'},{n:'ユウカ', c:'#ff8844'},
+    {n:'コユキ', c:'#cc44ff'},{n:'アスナ', c:'#ff4466'},
+    {n:'トキ',  c:'#44cc88'},
+  ];
+  chs.forEach((ch,i)=>{
+    const x=36+i*62, y=355+Math.sin(stateT*2+i*1.2)*5;
+    cx.beginPath(); cx.arc(x,y,22,0,Math.PI*2);
+    cx.fillStyle=ch.c; cx.fill();
+    cx.strokeStyle='#fff'; cx.lineWidth=2; cx.stroke();
+    st(ch.n[0],x,y,15,'#fff','rgba(0,0,0,0.4)');
+    cx.font='9px Arial'; cx.fillStyle='#ccc';
+    cx.textAlign='center'; cx.textBaseline='top';
+    cx.fillText(ch.n,x,y+26); cx.textBaseline='middle';
+  });
+
+  // ゲームの説明
+  cx.font='12px Arial'; cx.fillStyle='rgba(200,200,255,0.7)'; cx.textAlign='center';
+  cx.fillText('嘘広告が次々流れてくる！',W/2,420);
+  cx.fillText('正しく操作してクリアせよ！',W/2,438);
+
+  // PROTO バッジ
+  rr(W-70,8,62,20,6,'rgba(255,100,0,0.7)',null);
+  cx.font='bold 10px Arial'; cx.fillStyle='#fff'; cx.textAlign='center'; cx.textBaseline='middle';
+  cx.fillText('PROTOTYPE',W-39,18);
+
+  // タップ促進（点滅）
+  cx.globalAlpha=0.55+0.45*Math.sin(stateT*3);
+  st('タップしてスタート',W/2,490,18,'#fff','#000');
+  cx.globalAlpha=1;
+
+  // ライフ表示
+  drawHearts(W/2-36,535);
+
+  cx.font='10px Arial'; cx.fillStyle='rgba(255,255,255,0.2)';
+  cx.textAlign='center'; cx.textBaseline='middle';
+  cx.fillText('unofficial fan game',W/2,625);
+}
+
+// ─────────────────────────────────────
+//  [広告フラッシュ画面]
+// ─────────────────────────────────────
+let adD={};
+function initAdFlash(){
+  const g=GAMES[gIdx];
+  adD={ lines:g.adTitle.split('\n'), game:g.adGame, char:g.char, cc:g.charColor };
+}
+
+function drawAdFlash(){
+  const p=Math.min(stateT/1.4,1);
+  // 背景
+  let bg=cx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,'#cc5500'); bg.addColorStop(0.5,'#aa1100'); bg.addColorStop(1,'#660000');
+  cx.fillStyle=bg; cx.fillRect(0,0,W,H);
+
+  // 回転スパークル
+  for(let i=0;i<24;i++){
+    const a=(stateT*55+i*15)*Math.PI/180;
+    const d=55+i*7;
+    cx.globalAlpha=0.35;
+    cx.fillStyle='#FFD700';
+    cx.beginPath(); cx.arc(W/2+Math.cos(a)*d, H/2+Math.sin(a)*d*0.5, 3,0,Math.PI*2); cx.fill();
+  }
+  cx.globalAlpha=1;
+
+  // 架空ゲームバナー
+  rr(15,38,W-30,80,10,'rgba(0,0,0,0.78)','#FFD700',2);
+  cx.font='bold 10px Arial'; cx.fillStyle='#FFD700'; cx.textAlign='center'; cx.textBaseline='middle';
+  cx.fillText('★ 新作ゲーム配信中！ ★',W/2,60);
+  cx.font='bold 14px Arial'; cx.fillStyle='#fff';
+  cx.fillText(adD.game,W/2,82);
+  cx.font='9px Arial'; cx.fillStyle='#ffcc44';
+  cx.fillText('今すぐダウンロード！ 限定SSR配布中！',W/2,104);
+
+  // 大きな指示テキスト
+  const totalH=adD.lines.length*46;
+  adD.lines.forEach((ln,i)=>{
+    st(ln,W/2, H/2 - totalH/2 + i*46 + 15, 27,'#fff','#000');
+  });
+
+  // キャラアイコン
+  cx.beginPath(); cx.arc(W/2,H-155,46,0,Math.PI*2);
+  cx.fillStyle=adD.cc; cx.fill();
+  cx.strokeStyle='#FFD700'; cx.lineWidth=4; cx.stroke();
+  st(adD.char,W/2,H-155,14,'#fff','#000');
+  cx.font='12px Arial'; cx.fillStyle='#FFD700'; cx.textAlign='center'; cx.textBaseline='middle';
+  cx.fillText('担当：'+adD.char,W/2,H-100);
+
+  // GO! フェードイン
+  if(p>0.72){
+    const a=(p-0.72)/0.28;
+    cx.fillStyle=`rgba(0,0,0,${a*0.6})`; cx.fillRect(0,0,W,H);
+    cx.globalAlpha=a;
+    st('GO!',W/2,H/2,88,'#FFD700','#000');
+    cx.globalAlpha=1;
+  }
+}
+
+// ═══════════════════════════════════════
+//  ミニゲーム① Xボタン探し
+// ═══════════════════════════════════════
+function initXBtn(){
+  gd={btns:[]};
+  spawnXBtns(7);
+}
+function spawnXBtns(n){
+  gd.btns=[];
+  const realIdx=randi(0,n-1);
+  for(let i=0;i<n;i++){
+    const isR=(i===realIdx);
+    gd.btns.push({
+      x:randf(28,W-28), y:randf(135,H-115),
+      r: isR ? 22 : randf(14,24),
+      real: isR,
+      color: isR ? '#cc2200' : `hsl(${randi(0,22)},82%,${randi(28,48)}%)`,
+      alpha: isR ? 1.0 : randf(0.5,0.82),
+    });
+  }
+}
+function updateXBtn(){}
+function drawXBtn(){
+  // OSっぽい背景
+  cx.fillStyle='#d4d4d4'; cx.fillRect(0,80,W,H-80);
+
+  // 偽ポップアップ
+  const pops=[
+    {x:14, y:98,  w:W-28, h:74, tc:'#cc3300', ti:'⚠ セキュリティ警告',
+     m1:'シャーレ端末にウィルスが侵入しました！', m2:'今すぐ対処してください。'},
+    {x:24, y:196, w:W-48, h:64, tc:'#0044cc', ti:'📢 緊急アップデート必須',
+     m1:'システムに重大なエラーを検出しました。', m2:'アップデートを今すぐ実行してください。'},
+    {x:8,  y:288, w:W-16, h:60, tc:'#880080', ti:'🔴 ゲマトリアからの通知',
+     m1:'不正アクセスを検出。端末を初期化します。', m2:'この操作は取り消せません。'},
+    {x:30, y:378, w:W-60, h:70, tc:'#886600', ti:'💬 ログイン確認',
+     m1:'不審なログインが試みられました。', m2:'今すぐパスワードを変更してください！'},
+  ];
+  pops.forEach(p=>{
+    rr(p.x,p.y,p.w,p.h,5,'#f2f2f2','#aaa',1);
+    cx.fillStyle=p.tc; cx.fillRect(p.x+1,p.y+1,p.w-2,22);
+    cx.font='bold 11px Arial'; cx.fillStyle='#fff'; cx.textAlign='left'; cx.textBaseline='middle';
+    cx.fillText(p.ti,p.x+6,p.y+12);
+    cx.font='11px Arial'; cx.fillStyle='#333';
+    cx.fillText(p.m1,p.x+6,p.y+35); cx.fillText(p.m2,p.x+6,p.y+52);
+  });
+
+  // Xボタン群
+  gd.btns.forEach(b=>{
+    cx.globalAlpha=b.alpha;
+    cx.beginPath(); cx.arc(b.x,b.y,b.r,0,Math.PI*2);
+    cx.fillStyle=b.color; cx.fill();
+    cx.strokeStyle='rgba(255,255,255,0.75)'; cx.lineWidth=1.5; cx.stroke();
+    cx.font=`bold ${b.r+5}px Arial`;
+    cx.fillStyle='#fff'; cx.textAlign='center'; cx.textBaseline='middle';
+    cx.fillText('×',b.x,b.y+1);
+    cx.globalAlpha=1;
+  });
+  drawHUD('本物の × を探してタップ！',GAMES[0].charColor);
+}
+function inputXBtn(x,y){
+  for(let i=gd.btns.length-1;i>=0;i--){
+    const b=gd.btns[i];
+    if(Math.hypot(x-b.x,y-b.y)<b.r+9){
+      if(b.real){
+        spawnParts(x,y,'#44ff88',18,'burst');
+        endGame('win');
+      } else {
+        spawnParts(x,y,'#ff5500',10,'burst');
+        // ペナルティ：Xボタンが増える！
+        spawnXBtns(gd.btns.length+3);
+      }
+      return;
+    }
+  }
+}
+
+// ═══════════════════════════════════════
+//  ミニゲーム② 修繕選択
+// ═══════════════════════════════════════
+const RCHOICES=[
+  {label:'ベニヤ板',   emoji:'🪵', correct:true,  scale:0.72, desc:'修繕に最適',   hot:false},
+  {label:'ダイナマイト',emoji:'💣', correct:false, scale:1.28, desc:'一発解決！',   hot:true },
+  {label:'バナナ',    emoji:'🍌', correct:false, scale:1.0,  desc:'とりあえず',  hot:false},
+];
+function initRepair(){ gd={ items:[...RCHOICES].sort(()=>Math.random()-0.5) }; }
+function updateRepair(){}
+function drawRepair(){
+  // 館の廊下風背景
+  cx.fillStyle='#1e1008'; cx.fillRect(0,80,W,H-80);
+  for(let i=0;i<11;i++){
+    cx.fillStyle=i%2===0?'#271408':'#1e1008';
+    cx.fillRect(0,80+i*52,W,52);
+  }
+  // 腰板
+  cx.fillStyle='#3a2010'; cx.fillRect(0,80,W,5);
+
+  // 床の穴
+  cx.beginPath(); cx.ellipse(W/2,258,52,21,0,0,Math.PI*2);
+  cx.fillStyle='#000'; cx.fill();
+  cx.strokeStyle='#5a3010'; cx.lineWidth=3; cx.stroke();
+  st('⚠',W/2,256,19,'#FFD700','#000');
+
+  // ユウカアイコン
+  cx.beginPath(); cx.arc(52,194,26,0,Math.PI*2);
+  cx.fillStyle=GAMES[1].charColor; cx.fill();
+  cx.strokeStyle='#fff'; cx.lineWidth=2; cx.stroke();
+  st('ユ',52,194,17,'#fff','#000');
+
+  // 吹き出し
+  rr(84,172,220,52,8,'rgba(255,255,255,0.93)','#ccc',1);
+  cx.beginPath(); cx.moveTo(84,186); cx.lineTo(64,194); cx.lineTo(84,202); cx.closePath();
+  cx.fillStyle='rgba(255,255,255,0.93)'; cx.fill();
+  cx.font='11px Arial'; cx.fillStyle='#222'; cx.textAlign='left'; cx.textBaseline='middle';
+  cx.fillText('正しい修繕アイテムを選べ！',92,189);
+  cx.fillText('一つだけ正解があります！',92,208);
+
+  // アイテムカード
+  gd.items.forEach((item,i)=>{
+    const ix=18+i*111, iy=318, iw=95, ih=116;
+
+    // HOTアイテムはキラキラ
+    if(item.hot){
+      cx.shadowColor='#FF8800';
+      cx.shadowBlur=12+4*Math.sin(stateT*5);
+    }
+    rr(ix,iy,iw,ih,10,
+      item.hot?'#210600':'rgba(255,255,255,0.06)',
+      item.hot?'#FF6600':'rgba(255,255,255,0.22)', 2
+    );
+    cx.shadowBlur=0;
+
+    // BEST CHOICEバッジ（ダイナマイト）
+    if(item.hot){
+      rr(ix+5,iy+5,iw-10,18,4,'#FF3300',null);
+      cx.font='bold 9px Arial'; cx.fillStyle='#fff'; cx.textAlign='center'; cx.textBaseline='middle';
+      cx.fillText('★ BEST CHOICE! ★',ix+iw/2,iy+14);
+    }
+
+    // emoji
+    cx.font=`${Math.round(26*item.scale)}px Arial`;
+    cx.textAlign='center'; cx.textBaseline='middle';
+    cx.fillText(item.emoji,ix+iw/2,iy+50);
+
+    st(item.label,ix+iw/2,iy+84,11,'#fff','#000');
+    cx.font='9px Arial'; cx.fillStyle='#aaa';
+    cx.textAlign='center'; cx.textBaseline='middle';
+    cx.fillText(item.desc,ix+iw/2,iy+100);
+  });
+  drawHUD('正しいアイテムを選べ！',GAMES[1].charColor);
+}
+function inputRepair(x,y){
+  gd.items.forEach((item,i)=>{
+    const ix=18+i*111, iy=318;
+    if(x>=ix&&x<=ix+95&&y>=iy&&y<=iy+116){
+      if(item.correct){
+        spawnParts(W/2,380,'#44ff88',22,'burst');
+        endGame('win');
+      } else {
+        spawnParts(x,y+60,'#ff4400',16,'explode');
+        endGame('lose');
+      }
+    }
+  });
+}
+
+// ═══════════════════════════════════════
+//  ミニゲーム③ ガチャ爆速
+// ═══════════════════════════════════════
+const RDEFS=[
+  {r:'N',   c:'#777777', ch:'アロナ' },
+  {r:'R',   c:'#3399ff', ch:'ユウカ' },
+  {r:'SR',  c:'#9944ff', ch:'コユキ' },
+  {r:'SSR', c:'#FFD700', ch:'アスナ' },
+  {r:'SR',  c:'#9944ff', ch:'ネル'   },
+  {r:'R',   c:'#3399ff', ch:'トキ'   },
+  {r:'N',   c:'#777777', ch:'カリン' },
+  {r:'SR',  c:'#9944ff', ch:'ノア'   },
+  {r:'R',   c:'#3399ff', ch:'モモイ' },
+  {r:'N',   c:'#777777', ch:'ミドリ' },
+];
+const GCH=88, GCG=8, GCHT=GCH+GCG; // 96
+const GN=RDEFS.length;               // 10
+
+function initGacha(){
+  gd={sy:0, spd:210, stopped:false, pendRes:null, pendDelay:0, flashTimer:0};
+}
+function updateGacha(dt){
+  if(!gd.stopped){
+    gd.sy  += gd.spd * dt;
+    gd.spd  = Math.min(gd.spd+48*dt, 640);
+    gd.sy   = gd.sy % (GN*GCHT);    // ループ（960px）
+  }
+  if(gd.pendRes){
+    gd.pendDelay-=dt;
+    if(gd.pendDelay<=0){ endGame(gd.pendRes); gd.pendRes=null; }
+  }
+  gd.flashTimer+=dt;
+}
+function drawGacha(){
+  // 背景
+  let bg=cx.createLinearGradient(0,80,0,H);
+  bg.addColorStop(0,'#060020'); bg.addColorStop(1,'#180050');
+  cx.fillStyle=bg; cx.fillRect(0,80,W,H-80);
+  // 星
+  cx.fillStyle='rgba(255,255,255,0.3)';
+  for(let i=0;i<40;i++) cx.fillRect((i*53)%W,80+(i*79)%(H-80),1,1);
+
+  const rX=(W-228)/2, startY=128;
+  const offset=-(gd.sy%GCHT);
+
+  for(let vi=-1;vi<=6;vi++){
+    const cY=startY+vi*GCHT+offset;
+    if(cY+GCH<88||cY>H-10) continue;
+
+    const idx=((Math.floor(gd.sy/GCHT)+vi)%GN+GN)%GN;
+    const card=RDEFS[idx];
+    const isSSR=card.r==='SSR';
+
+    if(isSSR){ cx.shadowColor='#FFD700'; cx.shadowBlur=14; }
+    rr(rX,cY,228,GCH,10,
+      `rgba(255,255,255,${isSSR?0.11:0.04})`,
+      card.c, isSSR?3:1.5
+    );
+    cx.shadowBlur=0;
+    // レアリティバー（左端）
+    cx.fillStyle=card.c; cx.fillRect(rX,cY,5,GCH);
+
+    cx.font=`bold 30px Arial`; cx.textAlign='left'; cx.textBaseline='middle';
+    cx.fillStyle=card.c;
+    cx.fillText(card.r,rX+18,cY+GCH/2);
+    cx.font='15px Arial'; cx.fillStyle='#ddd'; cx.textAlign='right';
+    cx.fillText(card.ch,rX+218,cY+GCH/2);
+  }
+
+  // 停止ゾーン枠（点線）
+  const stopY=startY+2*GCHT;
+  cx.strokeStyle='rgba(255,215,0,0.88)';
+  cx.lineWidth=3; cx.setLineDash([8,4]);
+  rr(rX-6,stopY-6,240,GCH+12,12,null,'rgba(255,215,0,0.88)',3);
+  cx.setLineDash([]);
+
+  // 矢印
+  [[rX-20,1],[rX+234,-1]].forEach(([ax,dir])=>{
+    cx.beginPath();
+    cx.moveTo(ax,          stopY+GCH/2);
+    cx.lineTo(ax+dir*14,   stopY+GCH/2-10);
+    cx.lineTo(ax+dir*14,   stopY+GCH/2+10);
+    cx.closePath();
+    cx.fillStyle='#FFD700'; cx.fill();
+  });
+
+  // コユキアイコン
+  cx.beginPath(); cx.arc(46,163,27,0,Math.PI*2);
+  cx.fillStyle=GAMES[2].charColor; cx.fill();
+  cx.strokeStyle='#fff'; cx.lineWidth=2; cx.stroke();
+  st('コ',46,163,16,'#fff','#000');
+
+  if(!gd.stopped){
+    cx.globalAlpha=0.65+0.35*Math.sin(gd.flashTimer*7);
+    st('タップ！',46,203,13,'#FFD700','#000');
+    cx.globalAlpha=1;
+  } else {
+    const si=((Math.floor(gd.sy/GCHT)+2)%GN+GN)%GN;
+    const sc=RDEFS[si];
+    st(sc.r==='SSR'?'✨SSR！':'…',46,203,13,
+      sc.r==='SSR'?'#FFD700':'#aaa','#000');
+  }
+
+  drawHUD('SSRで止めろ！タップ！',GAMES[2].charColor);
+}
+function inputGacha(x,y){
+  if(gd.stopped) return;
+  gd.stopped=true;
+  const si=((Math.floor(gd.sy/GCHT)+2)%GN+GN)%GN;
+  const card=RDEFS[si];
+  const win=card.r==='SSR';
+  spawnParts(W/2,H/2, win?'#FFD700':'#6644aa', win?26:12, win?'burst':'burst');
+  gd.pendRes=win?'win':'lose';
+  gd.pendDelay=0.65;
+}
+
+// ═══════════════════════════════════════
+//  共通 HUD
+// ═══════════════════════════════════════
+function drawHUD(inst, accentC){
+  // 嘘広告バナー（上部80px）
+  let band=cx.createLinearGradient(0,0,W,80);
+  band.addColorStop(0,'#dd5500'); band.addColorStop(0.5,'#cc2200'); band.addColorStop(1,'#990000');
+  cx.fillStyle=band; cx.fillRect(0,0,W,80);
+
+  const g=GAMES[gIdx];
+  cx.font='bold 10px Arial'; cx.fillStyle='#FFD700'; cx.textAlign='center'; cx.textBaseline='middle';
+  cx.fillText(g.adGame,W/2,14);
+  cx.font='11px Arial'; cx.fillStyle='#ffcc44';
+  cx.fillText('★★★★★  期間限定！',W/2,30);
+
+  // 指示テキスト
+  rr(8,40,W-16,28,6,'rgba(0,0,0,0.65)',null);
+  st(inst,W/2,54,14,'#fff',accentC);
+
+  // タイマーバー
+  const ratio=Math.max(0,gameT/gameTMax);
+  rr(8,71,W-16,8,4,'rgba(0,0,0,0.5)',null);
+  const tc=ratio>0.5?'#44ff66':ratio>0.25?'#ffaa00':'#ff4400';
+  if(ratio>0) rr(8,71,(W-16)*ratio,8,4,tc,null);
+
+  // 残機ハート
+  drawHearts(W-78,573);
+}
+function drawHearts(x,y){
+  for(let i=0;i<3;i++){
+    cx.font='20px Arial'; cx.textAlign='left'; cx.textBaseline='middle';
+    cx.fillText(i<lives?'❤️':'🖤',x+i*26,y);
+  }
+}
+
+// ─────────────────────────────────────
+//  [ミニリザルト]
+// ─────────────────────────────────────
+function drawMiniResult(){
+  const a=Math.min(stateT*2.8,0.86);
+  cx.fillStyle=lastResult==='win'?`rgba(0,150,55,${a})`:`rgba(150,0,0,${a})`;
+  cx.fillRect(0,0,W,H);
+
+  if(lastResult==='win'){
+    st('クリア！',    W/2,H/2-52,58,'#FFD700','#000');
+    st('+100 pt',    W/2,H/2+18,34,'#fff','#000');
+    st('CLEARED!',   W/2,H/2+72,22,'rgba(255,255,200,0.65)','#000');
+  } else {
+    st('ミス…',      W/2,H/2-52,58,'#ff7777','#000');
+    st('広告はスキップされました',W/2,H/2+18,16,'#fff','#000');
+    st(`残り ❤ ${lives}`, W/2,H/2+60,20,'#ffaaaa','#000');
+  }
+
+  if(stateT>0.75){
+    cx.globalAlpha=(stateT-0.75)/0.55;
+    const last=gIdx>=GAMES.length-1||lives<=0;
+    st(last?'リザルトへ…':'次の広告…',W/2,H/2+122,18,'#fff','#000');
+    cx.globalAlpha=1;
+  }
+}
+
+// ─────────────────────────────────────
+//  [ゲームオーバー]
+// ─────────────────────────────────────
+function drawGameOver(){
+  let bg=cx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,'#1a0000'); bg.addColorStop(1,'#000');
+  cx.fillStyle=bg; cx.fillRect(0,0,W,H);
+
+  st('GAME OVER',W/2,195,44,'#ff5555','#000');
+  st('広告に負けました',W/2,262,18,'#ffaaaa','#000');
+
+  // プラナ（煽り役）
+  cx.beginPath(); cx.arc(W/2,340,36,0,Math.PI*2);
+  cx.fillStyle='#884acc'; cx.fill(); cx.strokeStyle='#FFD700'; cx.lineWidth=3; cx.stroke();
+  st('プ',W/2,340,20,'#fff','#000');
+  cx.font='12px Arial'; cx.fillStyle='#cc88ff'; cx.textAlign='center'; cx.textBaseline='middle';
+  cx.fillText('「やっぱりそうでしたか。先生。」',W/2,392);
+
+  drawReplayBtn();
+}
+
+// ─────────────────────────────────────
+//  [最終スコア]
+// ─────────────────────────────────────
+const RANKS=[
+  {min:300,title:'🎖 一流のメイド（広告を制す者）',   c:'#FFD700'},
+  {min:200,title:'⭐ シャーレ推薦の端末番',           c:'#aaddff'},
+  {min:100,title:'👒 見習いメイド（まあまあ）',         c:'#88ff88'},
+  {min:0,  title:'📱 IQ＝広告以下',                   c:'#ff8888'},
+];
+const getRank=s=>RANKS.find(r=>s>=r.min)||RANKS[RANKS.length-1];
+
+function drawFinalScore(){
+  let bg=cx.createLinearGradient(0,0,0,H);
+  bg.addColorStop(0,'#06061e'); bg.addColorStop(1,'#12062e');
+  cx.fillStyle=bg; cx.fillRect(0,0,W,H);
+  cx.fillStyle='rgba(255,255,255,0.45)';
+  for(let i=0;i<55;i++) cx.fillRect((i*61+7)%W,(i*89+13)%H,1,1);
+
+  rr(16,55,W-32,470,16,'rgba(255,255,255,0.04)','#FFD700',2);
+
+  st('RESULT',W/2,100,36,'#FFD700','#000');
+  st(`${score}`,W/2,195,74,'#fff','#000');
+  st('pt',W/2,258,22,'#aaa','#000');
+
+  const rank=getRank(score);
+  st(rank.title,W/2,305,14,rank.c,'#000');
+
+  // キャラコメント
+  const comments=lives>1
+    ?['先生、さすがです！','また広告が…きりがない…','次こそSSR出しましょう！']
+    :['ぎりぎりでしたね…','広告、なんとかしてください先生','次は頑張りましょう'];
+  cx.font='12px Arial'; cx.fillStyle='#9999cc'; cx.textAlign='center'; cx.textBaseline='middle';
+  comments.forEach((c,i)=>cx.fillText(c,W/2,350+i*22));
+
+  // ゲーム数
+  cx.font='11px Arial'; cx.fillStyle='rgba(200,200,255,0.6)'; cx.textAlign='center';
+  cx.fillText(`${Math.min(gIdx,GAMES.length)}/${GAMES.length} ゲームクリア`,W/2,418);
+
+  drawReplayBtn();
+
+  // シェアボタン
+  rr(50,524,W-100,44,10,'rgba(29,161,242,0.75)','#1DA1F2',2);
+  st('📢 スコアをシェア',W/2,546,15,'#fff','#000');
+
+  cx.font='10px Arial'; cx.fillStyle='rgba(255,255,255,0.18)';
+  cx.textAlign='center'; cx.textBaseline='middle';
+  cx.fillText('unofficial fan game / 非公式ファンゲーム',W/2,622);
+}
+
+function drawReplayBtn(){
+  rr(50,458,W-100,52,12,'#FF6600','#FFD700',2);
+  st('もう一度',W/2,484,22,'#fff','#000');
+}
+
+// ═══════════════════════════════════════
+//  パーティクル
+// ═══════════════════════════════════════
+function spawnParts(x,y,color,n,type){
+  for(let i=0;i<n;i++){
+    const a=(Math.PI*2/n)*i+randf(-0.4,0.4);
+    const spd=randf(90,240);
+    parts.push({
+      x,y, vx:Math.cos(a)*spd, vy:Math.sin(a)*spd - (type==='burst'?60:0),
+      color, sz:randf(3,8), life:1, decay:randf(1.1,2.4),
+    });
+  }
+}
+function updateParts(dt){
+  parts=parts.filter(p=>{
+    p.x+=p.vx*dt; p.y+=p.vy*dt; p.vy+=250*dt;
+    p.life-=p.decay*dt; return p.life>0;
+  });
+}
+function drawParts(){
+  parts.forEach(p=>{
+    cx.globalAlpha=Math.max(0,p.life);
+    cx.fillStyle=p.color;
+    cx.beginPath(); cx.arc(p.x,p.y,p.sz*Math.max(0,p.life),0,Math.PI*2); cx.fill();
+  });
+  cx.globalAlpha=1;
+}
+
+// ═══════════════════════════════════════
+//  ゲームフロー
+// ═══════════════════════════════════════
+function endGame(result){
+  if(S!=='playing') return;
+  lastResult=result;
+  if(result==='win') score+=100; else lives--;
+  S='miniresult'; stateT=0;
+}
+function startNext(){
+  gIdx++;
+  if(gIdx>=GAMES.length||lives<=0){
+    S=lives<=0?'gameover':'finalscore'; stateT=0; return;
+  }
+  initAdFlash(); S='adflash'; stateT=0;
+}
+function launchGame(idx){
+  const g=GAMES[idx];
+  g.init();
+  gameT=g.timeLimit; gameTMax=g.timeLimit;
+  S='playing'; stateT=0;
+}
+function resetAll(){
+  S='title'; gIdx=0; score=0; lives=3;
+  stateT=0; parts=[]; gd={};
+}
+
+// ═══════════════════════════════════════
+//  入力ハンドラ
+// ═══════════════════════════════════════
+function lpos(cx_,cy_){
+  const r=C.getBoundingClientRect();
+  return {x:(cx_-r.left)*(W/r.width), y:(cy_-r.top)*(H/r.height)};
+}
+function onInput({x,y}){
+  switch(S){
+    case 'title':
+      initAdFlash(); S='adflash'; stateT=0; break;
+
+    case 'adflash':
+      launchGame(gIdx); break;
+
+    case 'playing':
+      GAMES[gIdx].input(x,y); break;
+
+    case 'miniresult':
+      if(stateT>0.38) startNext(); break;
+
+    case 'gameover':
+    case 'finalscore':
+      if(y>452&&y<514) { resetAll(); break; }
+      if(S==='finalscore'&&y>524&&y<570){
+        const rank=getRank(score);
+        const txt=`メイド・イン・ブルアカ\nスコア: ${score}pt / ${rank.title}\n#メイドインブルアカ #ブルアカ`;
+        if(navigator.share) navigator.share({title:'メイド・イン・ブルアカ',text:txt}).catch(()=>{});
+        else alert(txt);
+      }
+      break;
+  }
+}
+C.addEventListener('click',   e=>{e.preventDefault(); onInput(lpos(e.clientX,e.clientY));});
+C.addEventListener('touchstart',e=>{
+  e.preventDefault();
+  onInput(lpos(e.touches[0].clientX,e.touches[0].clientY));
+},{passive:false});
+
+// ═══════════════════════════════════════
+//  メインループ
+// ═══════════════════════════════════════
+function update(dt){
+  stateT+=dt;
+  updateParts(dt);
+
+  if(S==='adflash'  && stateT>=1.5) launchGame(gIdx);
+  if(S==='playing') {
+    gameT-=dt;
+    GAMES[gIdx].update(dt);
+    if(gameT<=0) endGame('lose');
+  }
+  if(S==='miniresult'&&stateT>=1.7) startNext();
+}
+function draw(){
+  cx.clearRect(0,0,W,H);
+  switch(S){
+    case 'title':      drawTitle();            break;
+    case 'adflash':    drawAdFlash();           break;
+    case 'playing':    GAMES[gIdx].draw();      break;
+    case 'miniresult': GAMES[gIdx].draw(); drawMiniResult(); break;
+    case 'gameover':   drawGameOver();          break;
+    case 'finalscore': drawFinalScore();        break;
+  }
+  drawParts();
+}
+
+let prevT=0;
+function loop(t){
+  const dt=Math.min((t-prevT)/1000,0.05);
+  prevT=t; update(dt); draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(t=>{prevT=t; requestAnimationFrame(loop);});
+</script>
+</body>
+</html>
